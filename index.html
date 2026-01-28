@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>互動小白板 v9.1 (穩定修正版)</title>
+    <!-- 引入 React 與 Tailwind -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <style id="global-font-styles">
+      body { margin: 0; padding: 0; overflow: hidden; background-color: #0f172a; font-family: sans-serif; touch-action: manipulation; }
+      
+      /* 自訂捲軸樣式 - 側邊欄專用 */
+      .custom-scrollbar {
+        overflow-y: auto !important;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(59, 130, 246, 0.5) transparent;
+        -webkit-overflow-scrolling: touch;
+      }
+      .custom-scrollbar::-webkit-scrollbar { width: 3px; height: 3px; }
+      .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+      .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(59, 130, 246, 0.4); border-radius: 10px; }
+      
+      /* 內容區捲軸 */
+      .content-scrollbar::-webkit-scrollbar { width: 4px; }
+      .content-scrollbar::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.1); border-radius: 10px; }
+
+      .scroll-touch-area { touch-action: pan-y !important; pointer-events: auto !important; }
+
+      #root { height: 100vh; width: 100vw; }
+      #loading-screen {
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        height: 100vh; color: white; background-color: #0f172a;
+      }
+      .spinner {
+        border: 4px solid rgba(255,255,255,0.1); width: 40px; height: 40px;
+        border-radius: 50%; border-left-color: #3b82f6; animation: spin 1s linear infinite;
+      }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      
+      canvas { touch-action: none; }
+      input[type="checkbox"] { width: 1.1rem; height: 1.1rem; cursor: pointer; }
+      input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+      /* 側邊欄浮動提示 */
+      .side-tooltip {
+        position: absolute;
+        left: 48px;
+        background: #1e293b;
+        color: white;
+        padding: 4px 10px;
+        border-radius: 6px;
+        font-size: 8px; 
+        font-weight: bold;
+        white-space: nowrap;
+        opacity: 0;
+        transform: translateX(-5px);
+        transition: all 0.2s ease;
+        pointer-events: none;
+        z-index: 1000;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+        border: 1px solid rgba(255,255,255,0.1);
+      }
+      .side-icon-container:hover .side-tooltip {
+        opacity: 1;
+        transform: translateX(5px);
+      }
+
+      /* 骰子動畫 */
+      @keyframes dice-shake {
+        0% { transform: rotate(0deg); }
+        25% { transform: rotate(8deg) scale(1.1); }
+        50% { transform: rotate(-8deg) scale(1.1); }
+        100% { transform: rotate(0deg); }
+      }
+      .animate-dice { animation: dice-shake 0.2s ease-in-out; }
+
+      /* 強化的醒目按鈕標示 */
+      .btn-setting-highlight {
+        background-color: #3b82f6;
+        color: white;
+        border: 2px solid white;
+        transition: all 0.2s;
+        box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.2);
+      }
+      .btn-setting-highlight:hover {
+        background-color: #2563eb;
+        transform: scale(1.05);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div id="loading-screen">
+        <div class="spinner"></div>
+        <p style="margin-top: 15px; font-weight: bold; letter-spacing: 1px;">正在啟動互動白板...</p>
+      </div>
+    </div>
+
+    <script type="text/babel">
+      const { useState, useEffect, useRef, useMemo, useCallback } = React;
+
+      // --- 1. 常數定義 (必須置頂於所有代碼之前) ---
+      const icons = {
+        plus: <path d="M12 5v14M5 12h14" />,
+        x: <path d="M18 6L6 18M6 6l12 12" />,
+        palette: <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 8 6.5 8s1.5.67 1.5 1.5S7.33 11 6.5 11zm3-4C8.67 7 8 6.33 8 5.5S8.67 4 9.5 4s1.5.67 1.5 1.5S10.33 7 9.5 7zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 4 14.5 4s1.5.67 1.5 1.5S15.33 7 14.5 7zm4.5 4c-.83 0-1.5-.67-1.5-1.5S18.17 8 19 8s1.5.67 1.5 1.5S19.83 11 19 11z" />,
+        type: <path d="M4 7V4h16v3M9 20h6M12 4v16" />,
+        timer: <><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></>,
+        hourglass: <><path d="M5 2h14M5 22h14M12 12l7-7H5l7 7zM12 12l-7 7h14l-7-7z"/></>,
+        dices: <><rect x="2" y="2" width="20" height="20" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><circle cx="15.5" cy="15.5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="8.5" cy="15.5" r="1.5"/><circle cx="15.5" cy="8.5" r="1.5"/></>,
+        layers: <><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></>,
+        star: <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>,
+        users: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></>,
+        clock: <><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14" /></>,
+        calendar: <><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></>,
+        refresh: <><path d="M23 4v6h-6"/><path d="M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10"/><path d="M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></>,
+        eraser: <><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l11-11c1-1 2.5-1 3.4 0l4.3 4.3c1 1 1 2.5 0 3.4l-11 11c-1 1-2.5 1-3.4 0z"/><path d="m5 11 9 9"/></>,
+        download: <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" />,
+        upload: <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12" />,
+        chevronLeft: <polyline points="15 18 9 12 15 6" />,
+        chevronRight: <polyline points="9 18 15 12 9 6" />,
+        trash: <><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></>,
+        image: <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V5a2 2 0 0 1-2-2h18a2 2 0 0 1 2 2zM8.5 8.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM21 15l-5-5L5 21" />,
+        qr: <path d="M3 11V3h8v8H3zm0 10v-8h8v8H3zm10-10V3h8v8h-8zm0 10v-8h8v8h-8zM7 7h1M7 17h1M17 7h1M17 17h1" />,
+        settings: <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+      };
+
+      const TOOL_THEMES = [
+        { id: 'slate', name: '經典灰', border: '#cbd5e1', header: '#f1f5f9', bg: '#ffffff', text: '#334155', accent: '#64748b' },
+        { id: 'blue', name: '天空藍', border: '#bae6fd', header: '#f0f9ff', bg: '#ffffff', text: '#0369a1', accent: '#0ea5e9' },
+        { id: 'pink', name: '粉嫩羅', border: '#fbcfe8', header: '#fdf2f8', bg: '#ffffff', text: '#be185d', accent: '#ec4899' },
+        { id: 'green', name: '草地綠', border: '#bbf7d0', header: '#f0fdf4', bg: '#ffffff', text: '#15803d', accent: '#22c55e' },
+        { id: 'orange', name: '夕陽橘', border: '#fed7aa', header: '#fff7ed', bg: '#ffffff', text: '#c2410c', accent: '#f97316' },
+        { id: 'purple', name: '薰衣草', border: '#ddd6fe', header: '#f5f3ff', bg: '#ffffff', text: '#6d28d9', accent: '#8b5cf6' },
+        { id: 'teal', name: '湖水綠', border: '#99f6e4', header: '#f0fdfa', bg: '#ffffff', text: '#0f766e', accent: '#14b8a6' },
+        { id: 'red', name: '熱情紅', border: '#fecaca', header: '#fef2f2', bg: '#ffffff', text: '#b91c1c', accent: '#ef4444' },
+        { id: 'yellow', name: '向日葵', border: '#fef08a', header: '#fefce8', bg: '#ffffff', text: '#a16207', accent: '#eab308' },
+        { id: 'cyan', name: '翡翠藍', border: '#a5f3fc', header: '#ecfeff', bg: '#ffffff', text: '#0891b2', accent: '#06b6d4' },
+        { id: 'dark-midnight', name: '午夜藍', border: '#312e81', header: '#1e1b4b', bg: '#1e1b4b', text: '#e0e7ff', accent: '#818cf8', isDark: true },
+        { id: 'dark-onyx', name: '曜石黑', border: '#44403c', header: '#1c1917', bg: '#1c1917', text: '#f5f5f4', accent: '#fbbf24', isDark: true },
+        { id: 'dark-forest', name: '深幽綠', border: '#064e3b', header: '#022c22', bg: '#022c22', text: '#d1fae5', accent: '#34d399', isDark: true },
+        { id: 'dark-wine', name: '勃根地', border: '#881337', header: '#4c0519', bg: '#4c0519', text: '#ffe4e6', accent: '#fb7185', isDark: true },
+        { id: 'dark-slate', name: '曜石灰', border: '#334155', header: '#0f172a', bg: '#0f172a', text: '#f1f5f9', accent: '#94a3b8', isDark: true },
+        { id: 'dark-purple', name: '紫羅蘭', border: '#581c87', header: '#2e1065', bg: '#2e1065', text: '#f5f3ff', accent: '#a78bfa', isDark: true },
+        { id: 'dark-ocean', name: '深海藍', border: '#1e3a8a', header: '#172554', bg: '#172554', text: '#dbeafe', accent: '#3b82f6', isDark: true },
+        { id: 'dark-choco', name: '咖啡金', border: '#451a03', header: '#271709', bg: '#271709', text: '#fef3c7', accent: '#d97706', isDark: true },
+        { id: 'dark-lava', name: '熔岩紅', border: '#7f1d1d', header: '#450a0a', bg: '#450a0a', text: '#fecaca', accent: '#f87171', isDark: true },
+        { id: 'dark-mint', name: '薄荷深', border: '#065f46', header: '#064e3b', bg: '#064e3b', text: '#ecfdf5', accent: '#10b981', isDark: true }
+      ];
+
+      const COLORS_DEFAULT = ['#000000', '#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ffffff'];
+      const BG_COLORS = ['#f3f4f6', '#ffffff', '#fee2e2', '#f0fdf4', '#eff6ff'];
+
+      // --- 2. 輔助函數 ---
+      const IconComp = ({ name, size = 20, className = "" }) => (
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
+          {icons[name] || null}
+        </svg>
+      );
+
+      const getLocalDateStr = (date) => {
+        const d = date || new Date();
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      };
+      
+      const parseDateStr = (str) => { if (!str) return new Date(); const [y, m, d] = str.split('-').map(Number); return new Date(y, m - 1, d || 1); };
+      const getToolIcon = (t) => ({lottery:'users', timer:'timer', pen:'palette', text:'type', canvas:'layers', dice:'dices', clock:'clock', countdown:'hourglass', calendar:'calendar', image:'image', qr:'qr'}[t] || 'settings');
+      const getToolLabel = (t) => ({lottery:'抽籤', timer:'計時', pen:'塗鴉', text:'文字', canvas:'畫框', dice:'骰子', clock:'時鐘', countdown:'倒數', calendar:'月曆', image:'圖片', qr: 'QR碼'}[t] || '工具');
+
+      // --- 3. 音頻邏輯 ---
+      let audioCtx = null;
+      const initAudioContext = () => { if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if (audioCtx.state === 'suspended') audioCtx.resume(); return audioCtx; };
+      const playAlarmSound = () => { try { const ctx = initAudioContext(); const playBell = (f, sT, d) => { const o = ctx.createOscillator(); const g = ctx.createGain(); o.type = 'sine'; o.frequency.setValueAtTime(f, sT); g.gain.setValueAtTime(0, sT); g.gain.linearRampToValueAtTime(0.4, sT + 0.05); g.gain.exponentialRampToValueAtTime(0.01, sT + d); o.connect(g); g.connect(ctx.destination); o.start(sT); o.stop(sT + d); }; const now = ctx.currentTime; playBell(880, now, 1.5); playBell(698.46, now + 0.6, 1.5); } catch (e) {} };
+      const playWinSound = () => { try { const ctx = initAudioContext(); const now = ctx.currentTime; [523.25, 783.99].forEach((f, i) => { const o = ctx.createOscillator(); const g = ctx.createGain(); o.frequency.setValueAtTime(f, now + i * 0.1); g.gain.setValueAtTime(0.2, now + i * 0.1); g.gain.exponentialRampToValueAtTime(0.01, now + i * 0.1 + 0.3); o.connect(g); g.connect(ctx.destination); o.start(now + i * 0.1); o.stop(now + i * 0.1 + 0.3); }); } catch (e) {} };
+
+      // --- 4. 小工具核心組件 ---
+
+      // QR碼工具
+      const QRTool = ({ data, onUpdate }) => {
+        const qrUrl = data.url ? `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(data.url)}` : '';
+        return (
+          <div className="flex flex-col h-full gap-2 p-1 no-drag">
+            <div className="flex items-center gap-2 border-b pb-2 bg-slate-50 p-2 rounded-lg">
+              <span className="text-[10px] font-bold text-blue-600 min-w-max uppercase">網址:</span>
+              <input type="text" className="flex-grow border rounded px-3 py-1.5 text-xs text-slate-800 outline-none focus:ring-1 focus:ring-blue-400" placeholder="在此輸入或貼上網址..." value={data.url} onChange={(e) => onUpdate({ data: { ...data, url: e.target.value } })} />
+            </div>
+            <div className="flex-grow flex items-center justify-center bg-white rounded-xl border border-slate-100 overflow-hidden relative shadow-inner">
+              {data.url ? (
+                <img src={qrUrl} alt="QR Code" className="max-w-[80%] max-h-[80%] object-contain" />
+              ) : (
+                <div className="flex flex-col items-center gap-2 text-slate-300">
+                  <IconComp name="qr" size={40} className="opacity-10" />
+                  <span className="text-[10px] italic">輸入網址自動生成 QR 碼</span>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      };
+
+      // 文字框工具 (強化標示)
+      const TextTool = ({ data, onUpdate }) => {
+        return (
+          <div className="flex flex-col h-full gap-2 no-drag">
+            <div className="flex items-center gap-4 border-b pb-2 bg-blue-50 p-2 rounded-lg border border-blue-100">
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] text-blue-600 font-black uppercase">大小</span>
+                <input type="number" className="w-14 border-2 border-blue-200 rounded-md px-1.5 py-1 text-xs font-bold text-slate-800 outline-none focus:border-blue-500" value={data.fontSize || 24} onChange={(e) => onUpdate({ data: { ...data, fontSize: parseInt(e.target.value) || 12 } })} />
+              </div>
+              <div className="flex items-center gap-2 border-l border-blue-200 pl-3">
+                <span className="text-[10px] text-blue-600 font-black uppercase">選色</span>
+                <div className="relative w-8 h-8 rounded-full border-2 border-white shadow-sm overflow-hidden" style={{ backgroundColor: data.color || '#000000' }}>
+                   <input type="color" className="absolute inset-0 opacity-0 cursor-pointer w-full h-full scale-150" value={data.color || '#000000'} onChange={(e) => onUpdate({ data: { ...data, color: e.target.value } })} />
+                </div>
+              </div>
+            </div>
+            <textarea className="flex-grow w-full p-2 focus:outline-none resize-none bg-transparent" style={{ fontSize: `${data.fontSize || 24}px`, color: data.color || '#000000', lineHeight: 1.4 }} value={data.content} onChange={(e) => onUpdate({ data: { ...data, content: e.target.value } })} placeholder="在此輸入內容..." />
+          </div>
+        );
+      };
+
+      const CanvasTool = ({ data, onUpdate, width, height }) => {
+        const cr = useRef(null); const [isDrawing, setIsDrawing] = useState(false); const customColors = data.customColors || COLORS_DEFAULT;
+        const applyCtxConfig = useCallback(() => { const c = cr.current; if (!c) return; const ctx = c.getContext('2d'); ctx.lineCap = 'round'; ctx.lineWidth = data.mode === 'eraser' ? 30 : 5; ctx.strokeStyle = data.color; }, [data.color, data.mode]);
+        useEffect(() => { const c = cr.current; if (!c) return; const tW = width - 32; const tH = height - 100; if (c.width !== tW || c.height !== tH) { const ctx = c.getContext('2d'); try { const img = ctx.getImageData(0, 0, Math.max(1, c.width), Math.max(1, c.height)); c.width = tW; c.height = tH; ctx.putImageData(img, 0, 0); } catch(e) { c.width = tW; c.height = tH; } applyCtxConfig(); } }, [width, height, applyCtxConfig]);
+        useEffect(() => { applyCtxConfig(); }, [data.color, data.mode, applyCtxConfig]);
+        const getP = (e) => { const r = cr.current.getBoundingClientRect(); return { x: (e.touches ? e.touches[0].clientX : e.clientX) - r.left, y: (e.touches ? e.touches[0].clientY : e.clientY) - r.top }; };
+        return (<div className="flex flex-col h-full gap-2 overflow-hidden"><div className="flex justify-between items-center mb-1 bg-slate-100 p-2 rounded-lg border border-slate-200"><div className="flex flex-wrap gap-2.5 flex-grow pr-2">{customColors.map((c, i) => (<div key={`${c}-${i}`} onClick={() => onUpdate({data: { ...data, color: c, mode: 'draw' }})} className={`w-7 h-7 rounded-full border-2 cursor-pointer relative ${data.color === c && data.mode === 'draw' ? 'ring-2 ring-blue-500 scale-110 shadow-lg border-white' : 'border-slate-300'}`} style={{ backgroundColor: c }}><div onClick={(e) => { e.stopPropagation(); onUpdate({ data: { ...data, customColors: customColors.filter((_, idx) => idx !== i) } }); }} className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-4 h-4 flex items-center justify-center opacity-0 group-hover:opacity-100 border border-white"><IconComp name="x" size={8} /></div></div>))}<div className="w-7 h-7 rounded-full border-2 border-dashed border-slate-400 flex items-center justify-center cursor-pointer hover:border-blue-400 text-slate-400 relative"><IconComp name="plus" size={14} /><input type="color" onChange={(e) => onUpdate({ data: { ...data, customColors: [...customColors, e.target.value], color: e.target.value, mode: 'draw' } })} className="absolute inset-0 opacity-0 cursor-pointer" /></div></div><div className="flex gap-3"><button onClick={() => onUpdate({data: { ...data, mode: 'draw' }})} className={`p-1.5 ${data.mode === 'draw' ? 'text-blue-600 bg-blue-50 rounded-md shadow-sm border border-blue-200' : 'text-slate-400'}`}><IconComp name="palette" size={18}/></button><button onClick={() => onUpdate({data: { ...data, mode: 'eraser' }})} className={`p-1.5 ${data.mode === 'eraser' ? 'text-blue-600 bg-blue-50 rounded-md shadow-sm border border-blue-200' : 'text-slate-400'}`}><IconComp name="eraser" size={18}/></button><button onClick={() => cr.current.getContext('2d').clearRect(0,0,9999,9999)} className="text-slate-400 hover:text-red-500 p-1.5"><IconComp name="refresh" size={18}/></button></div></div><canvas ref={cr} onMouseDown={(e)=>{setIsDrawing(true); const {x,y}=getP(e); const ctx=cr.current.getContext('2d'); ctx.beginPath(); ctx.moveTo(x,y);}} onMouseMove={(e)=>{if(!isDrawing)return; const {x,y}=getP(e); const ctx=cr.current.getContext('2d'); ctx.globalCompositeOperation=data.mode==='eraser'?'destination-out':'source-over'; ctx.lineTo(x,y); ctx.stroke();}} onMouseUp={()=>setIsDrawing(false)} onTouchStart={(e)=>{initAudioContext(); setIsDrawing(true); const {x,y}=getP(e); const ctx=cr.current.getContext('2d'); ctx.beginPath(); ctx.moveTo(x,y);}} onTouchMove={(e)=>{if(!isDrawing)return; const {x,y}=getP(e); const ctx=cr.current.getContext('2d'); ctx.globalCompositeOperation=data.mode==='eraser'?'destination-out':'source-over'; ctx.lineTo(x,y); ctx.stroke();}} onTouchEnd={()=>setIsDrawing(false)} className="bg-white border rounded-xl flex-grow cursor-crosshair shadow-inner" /></div>);
+      };
+
+      const Lottery = ({ data, onUpdate, savedLists, onSaveList, onDeleteList, width, height, theme }) => {
+        const [viewMode, setViewMode] = useState('result'); const [showMgr, setShowMgr] = useState('input'); const [isNaming, setIsNaming] = useState(false); const [tempName, setTempName] = useState(""); const [isRolling, setIsRolling] = useState(false); const [rollingNames, setRollingNames] = useState([]);
+        const parsedItems = useMemo(() => data.list.split(/[\n\r]+/).map(s => s.trim()).filter(s => s), [data.list]);
+        const handleDraw = () => {
+          const pool = data.selectedItems.filter(i => !data.exclude || !data.winners.includes(i));
+          if (!pool.length) return alert("無人可選！");
+          setIsRolling(true); setViewMode('result');
+          let cnt = 0; const itv = setInterval(() => {
+            const temps = []; for(let i=0; i<data.count; i++) temps.push(pool[Math.floor(Math.random()*pool.length)]);
+            setRollingNames(temps); cnt++;
+            if(cnt >= 25) { clearInterval(itv); const final = []; const tP = [...pool]; for(let i=0; i<Math.min(data.count, tP.length); i++) final.push(tP.splice(Math.floor(Math.random()*tP.length), 1)[0]); playWinSound(); onUpdate({ data: { ...data, currentPicked: final, winners: [...data.winners, ...final] } }); setIsRolling(false); }
+          }, 80);
+        };
+        const displayItems = isRolling ? rollingNames : (data.currentPicked || []);
+        const isLandscape = width > height * 1.05;
+        const gridCols = isLandscape ? (displayItems.length <= 3 ? displayItems.length : (displayItems.length <= 6 ? 3 : 4)) : (displayItems.length <= 2 ? 1 : 2);
+        const rowHeight = (height - 140) / Math.ceil(displayItems.length / gridCols);
+
+        if (viewMode === 'result') return (<div className="flex flex-col h-full relative overflow-hidden"><div className={`flex-grow grid gap-3 p-3 overflow-y-auto custom-scrollbar no-drag content-center place-items-center`} style={{ gridTemplateColumns: `repeat(${gridCols}, 1fr)` }} onClick={() => !isRolling && setViewMode('edit')}>
+              {displayItems.length > 0 ? displayItems.map((name, idx) => (<div key={idx} className="flex items-center justify-center text-center p-3 rounded-3xl shadow-sm border border-black/5 w-full transition-all" style={{ height: `${rowHeight}px`, backgroundColor: theme.header, color: theme.text }}><div className="font-black leading-tight whitespace-pre-line overflow-hidden break-all px-1" style={{ fontSize: `${Math.min(rowHeight * 0.32, (width/gridCols) * 0.22)}px` }}>{name.replace(/[ \t]+/g, '\n')}</div></div>)) : <div className="text-slate-300 italic font-bold text-center col-span-full">點擊按鈕開始</div>}
+            </div><div className="flex items-center gap-2 border-t p-2"><button onClick={handleDraw} disabled={isRolling} style={{ backgroundColor: isRolling ? '#94a3b8' : theme.accent }} className="flex-grow text-white font-black py-3 rounded-xl shadow active:scale-95 text-lg">{isRolling ? '抽取中...' : '開始抽籤'}</button><button onClick={() => !isRolling && setViewMode('edit')} className="btn-setting-highlight p-3 rounded-xl"><IconComp name="settings" size={20} /></button></div></div>);
+        return (<div className="flex flex-col h-full gap-2 bg-white p-2 text-xs overflow-hidden"><div className="flex bg-slate-100 p-1 rounded-lg flex-shrink-0"> {['input', 'select', 'cloud'].map(m => <button key={m} onClick={()=>{setShowMgr(m); setIsNaming(false);}} className={`flex-1 text-[10px] py-1.5 rounded-md ${showMgr===m?'bg-white shadow font-bold text-blue-600':'text-slate-500'}`}>{m==='input'?'名單':m==='select'?'挑選': '存檔'}</button>)} </div><div className="flex-grow flex flex-col min-h-0 overflow-hidden">{showMgr === 'input' && (<div className="flex-grow flex flex-col min-h-0"><textarea className="flex-grow border rounded p-2 text-xs resize-none outline-none focus:ring-1 focus:ring-blue-400 text-slate-700" value={data.list} onChange={e => onUpdate({data:{...data, list:e.target.value}})} placeholder="每一列一個人..." /><button onClick={() => setIsNaming(true)} className="text-[10px] text-blue-600 py-1 text-right font-bold hover:underline flex-shrink-0">儲存名單</button>{isNaming && <div className="p-2 border rounded-lg bg-blue-50 mt-1 flex gap-1"><input className="flex-grow border rounded px-2 text-slate-800 bg-white" value={tempName} onChange={e=>setTempName(e.target.value)} placeholder="名稱"/><button onClick={()=>{if(!tempName)return; onSaveList(tempName, data.list); setIsNaming(false); setTempName("");}} className="bg-blue-600 text-white px-2 py-1 rounded">存</button></div>}</div>)}{showMgr === 'select' && <div className="flex-grow flex flex-col min-h-0"><div className="flex gap-2 mb-1"><button onClick={() => onUpdate({data: {...data, selectedItems: parsedItems}})} style={{ color: theme.accent, backgroundColor: theme.header }} className="font-bold px-2 py-1 rounded">全選</button><button onClick={() => onUpdate({data: {...data, selectedItems: []}})} className="text-slate-500 font-bold px-2 py-1 bg-slate-100 rounded">取消</button></div><div className="flex-grow overflow-y-auto custom-scrollbar border rounded p-1">{parsedItems.map((item, idx) => (<label key={idx} className="flex items-center gap-3 text-xs p-2 border-b last:border-0 hover:bg-slate-50 cursor-pointer text-slate-700"><input type="checkbox" checked={data.selectedItems.includes(item)} onChange={() => onUpdate({data:{...data, selectedItems: data.selectedItems.includes(item) ? data.selectedItems.filter(i=>i!==item) : [...data.selectedItems, item]}})} style={{ accentColor: theme.accent }} /><span>{item}</span></label>))}</div></div>}{showMgr === 'cloud' && <div className="flex-grow overflow-y-auto custom-scrollbar border rounded p-1 text-slate-700">{savedLists.map(l => (<div key={l.id} className="flex items-center justify-between p-2 border-b text-xs text-slate-700"><div onClick={() => { onUpdate({data:{...data, list: l.content, selectedItems: []}}); setShowMgr('input'); }} className="cursor-pointer font-bold truncate flex-grow pr-2">{l.name}</div><button onClick={() => onDeleteList(l.id)} className="text-red-400 p-2 hover:bg-red-50 rounded transition-colors"><IconComp name="trash" size={14}/></button></div>))}</div>}</div><div className="flex justify-between items-center px-1 font-bold text-slate-600 bg-slate-50 p-2 rounded flex-shrink-0"><span>抽出人數</span><input type="number" min="1" className="w-12 border rounded text-center text-slate-800" value={data.count || 1} onChange={e=>onUpdate({data:{...data, count:parseInt(e.target.value)||1}})} /></div><button onClick={() => setViewMode('result')} style={{ backgroundColor: theme.accent }} className="w-full text-white py-3 rounded-xl font-bold flex-shrink-0 shadow-md mt-1 no-drag">完成設定</button></div>);
+      };
+
+      const Timer = ({ data, onUpdate, width, height, theme }) => {
+        const [left, setLeft] = useState(data.time); useEffect(() => { if (data.status === 'idle') setLeft(data.time); }, [data.time, data.status]);
+        useEffect(() => { let it; if(data.status === 'running' && left > 0) it = setInterval(() => setLeft(l => l - 1), 1000); else if(left === 0 && data.status === 'running') { onUpdate({data:{...data, status:'idle'}}); playAlarmSound(); } return () => clearInterval(it); }, [data.status, left]);
+        const s = Math.min(width / 350, height / 300); const inputBg = theme.isDark ? 'rgba(255,255,255,0.05)' : theme.header;
+        return <div className="flex flex-col items-center justify-center h-full gap-4 text-slate-800"><div className="flex gap-1 bg-black/5 p-1 rounded-full"><button onClick={() => onUpdate({data:{...data, type:'digital'}})} className={`text-[10px] px-4 py-1.5 rounded-full ${data.type==='digital'?'bg-white/90 shadow font-bold text-blue-600':'text-slate-500'}`}>數位</button><button onClick={() => onUpdate({data:{...data, type:'analog'}})} className={`text-[10px] px-4 py-1.5 rounded-full ${data.type==='analog'?'bg-white/90 shadow font-bold text-blue-600':'text-slate-500'}`}>指針</button></div>{data.type === 'digital' ? (<div className="flex items-center font-mono font-black" style={{ fontSize: `${80 * s}px`, color: theme.text }}>{data.status === 'idle' ? (<div className="flex items-center gap-1"><input className="w-[1.2em] text-center border-b-4 outline-none rounded no-drag" style={{ backgroundColor: inputBg, borderColor: theme.border }} value={Math.floor(data.time/60)} onChange={e => onUpdate({data:{...data, time: Math.max(1, (parseInt(e.target.value)||0)*60 + (data.time%60))}})} /><span className="opacity-30">:</span><input className="w-[1.2em] text-center border-b-4 outline-none rounded no-drag" style={{ backgroundColor: inputBg, borderColor: theme.border }} value={String(data.time%60).padStart(2,'0')} onChange={e => onUpdate({data:{...data, time: Math.max(1, Math.floor(data.time/60)*60 + (parseInt(e.target.value)||0))}})} /></div>) : <span>{Math.floor(left/60)}:{String(left%60).padStart(2,'0')}</span>}</div>) : (<div className="border-4 border-slate-800 rounded-full relative bg-white flex items-center justify-center" style={{ width: `${140 * s}px`, height: `${140 * s}px`, borderColor: theme.accent }}><div className="absolute w-1.5 left-1/2 bottom-1/2 origin-bottom rounded-full" style={{ height: `${50 * s}px`, transform:`translateX(-50%) rotate(${(left/data.time)*360}deg)`, backgroundColor: theme.accent }} /><div className="w-3 h-3 bg-slate-800 rounded-full" /></div>)}<div className="flex gap-4"><button onClick={() => {initAudioContext(); onUpdate({data:{...data, status: data.status==='running'?'idle':'running'}});}} style={{ backgroundColor: theme.accent }} className={`px-8 py-2 rounded-full font-bold text-white shadow-lg`}>{data.status==='running'?'暫停':'開始'}</button><button onClick={()=>{setLeft(data.time); onUpdate({data:{...data, status:'idle'}});}} className="px-8 py-2 bg-slate-200 rounded-full font-bold shadow-sm">重設</button></div></div>;
+      };
+
+      const CalendarTool = ({ data, onUpdate, width, height, theme }) => {
+        const v = parseDateStr(data.viewDate); const sDate = data.selectedDate || getLocalDateStr(); const y = v.getFullYear(); const m = v.getMonth(); const ds = new Date(y, m+1, 0).getDate(); const fs = new Date(y, m, 1).getDay(); const s = Math.min(width / 550, height / 400); const calendarPartWidth = 360 * s;
+        return (<div className="flex h-full overflow-hidden no-drag" style={{ color: theme.text }}><div className="relative flex-shrink-0 h-full" style={{ width: `${calendarPartWidth}px` }}><div className="absolute top-0 left-0 origin-top-left flex flex-col gap-2" style={{ transform: `scale(${s})`, width: '360px' }}><div className="flex justify-between items-center bg-black/5 p-2 rounded-lg border border-black/5 shadow-sm"><button onClick={()=>onUpdate({data:{...data, viewDate:getLocalDateStr(new Date(y, m-1, 1))}})} className="p-2 hover:bg-black/10 rounded"><IconComp name="chevronLeft" size={20}/></button><span className="font-black text-sm">{y}年 {m+1}月</span><button onClick={()=>onUpdate({data:{...data, viewDate:getLocalDateStr(new Date(y, m+1, 1))}})} className="p-2 hover:bg-black/10 rounded"><IconComp name="chevronRight" size={20}/></button></div><div className="grid grid-cols-7 gap-1 text-[10px] text-center font-bold opacity-60">{['日','一','二','三','四','五','六'].map(d=><div key={d}>{d}</div>)}</div><div className="grid grid-cols-7 gap-1 flex-grow">{[...Array(fs)].map((_, i)=><div key={i}/>)}{[...Array(ds)].map((_, i)=>{ const dsr = `${y}-${String(m+1).padStart(2,'0')}-${String(i+1).padStart(2,'0')}`; return <div key={i} onClick={()=>onUpdate({data:{...data, selectedDate:dsr, viewDate:dsr}})} className={`h-9 border rounded-lg flex flex-col items-center justify-center cursor-pointer transition-all ${dsr===sDate?'shadow-lg font-black text-white':'hover:bg-black/5'}`} style={{ backgroundColor: dsr===sDate ? theme.accent : '', borderColor: theme.border + '40' }}><span className="leading-none">{i+1}</span>{data.notes[dsr] && <div className={`w-1.5 h-1.5 rounded-full mt-1 ${dsr===sDate?'bg-white':'bg-blue-500'}`} style={{ backgroundColor: dsr!==sDate ? theme.accent : '' }} />}</div>; })}</div><input className="w-full border rounded-lg px-3 py-2 text-xs outline-none shadow-sm bg-black/5 no-drag" style={{ borderBottomColor: theme.accent, color: theme.text }} value={data.notes[sDate] || ''} onChange={e=>{const n={...data.notes, [sDate]:e.target.value}; if(!e.target.value) delete n[sDate]; onUpdate({data:{...data, notes:n}});}} placeholder="新增記事..." /></div></div><div className="flex-grow border-l ml-2 pl-2 overflow-y-auto content-scrollbar scroll-touch-area flex flex-col min-w-0" style={{ borderColor: theme.border + '40' }}><div className="font-bold border-b pb-1 mb-2 opacity-50 sticky top-0 bg-transparent z-10 text-[10px]">記事清單</div><div className="flex flex-col gap-2">{Object.entries(data.notes).sort().map(([d,t])=>(<div key={d} onClick={()=>onUpdate({data:{...data, selectedDate:d, viewDate:d}})} className={`p-2 rounded border hover:bg-black/5 cursor-pointer transition-all ${d===sDate?'shadow-sm border-blue-200':''}`} style={{ backgroundColor: d===sDate ? theme.header : '' }}><div className="font-bold text-[10px]" style={{ color: theme.accent }}>{d}</div><div className="truncate text-[10px] opacity-80">{t}</div></div>))}</div></div></div>);
+      };
+
+      const DiceTool = ({ data, onUpdate, width, height, theme }) => {
+        const [isSet, setIsSet] = useState(false); const [isShaking, setIsShaking] = useState(false); const configs = data.configs || [{ type: 'dots', custom: '' }];
+        const handleRoll = () => { setIsShaking(true); setTimeout(() => { const res = configs.map(c => { if (c.type === 'dots') return Math.floor(Math.random() * 6) + 1; if (c.type === 'num') return Math.floor(Math.random() * 10); if (c.type === 'custom') { const o = c.custom.split(/[; \n]+/).filter(s => s.trim()); return o.length > 0 ? o[Math.floor(Math.random() * o.length)] : '?'; } return '?'; }); playWinSound(); onUpdate({ data: { ...data, results: res } }); setIsShaking(false); }, 300); };
+        const s = Math.min(width / 500, height / 350); const dotMap = { 1:[4], 2:[0,8], 3:[0,4,8], 4:[0,2,6,8], 5:[0,2,4,6,8], 6:[0,3,6,2,5,8] };
+        if (isSet) return (<div className="flex flex-col h-full bg-white p-2 text-xs overflow-auto gap-3 text-slate-700"><div className="font-bold border-b pb-1 flex justify-between text-slate-500 uppercase tracking-tighter"><span>設定骰子</span><button onClick={()=>onUpdate({data:{...data, configs:[...configs, {type:'dots', custom:''}]}})} style={{ color: theme.accent }}>+ 新增</button></div><div className="flex-grow space-y-3 overflow-y-auto content-scrollbar">{configs.map((cfg, i) => (<div key={i} className="p-2 border rounded bg-slate-50 flex flex-col gap-1 shadow-sm"><div className="flex justify-between font-bold"><span style={{ color: theme.accent }}>骰子 # {i+1}</span><button onClick={()=>onUpdate({data:{...data, configs:configs.filter((_,idx)=>idx!==i)}})} className="text-red-400">刪除</button></div><select value={cfg.type} onChange={e=>onUpdate({data:{...data, configs:configs.map((c,idx)=>idx===i?{...c, type:e.target.value}:c)}})} className="border rounded p-1 text-slate-800"><option value="dots">點數</option><option value="num">數字</option><option value="custom">自訂</option></select>{cfg.type==='custom' && <input value={cfg.custom} onChange={e=>onUpdate({data:{...data, configs:configs.map((c,idx)=>idx===i?{...c, custom:e.target.value}:c)}})} className="border rounded p-1 text-slate-800" placeholder="分號隔開" />}</div>))}</div><button onClick={()=>setIsSet(false)} style={{ backgroundColor: theme.accent }} className="text-white py-2 rounded-xl font-bold mt-auto shadow-md no-drag">完成設定</button></div>);
+        return (<div className="flex flex-col h-full"><div className={`flex-grow flex items-center justify-center gap-4 flex-wrap p-4 overflow-auto content-scrollbar no-drag ${isShaking ? 'animate-dice' : ''}`} style={{ transform: `scale(${s})` }}>{configs.map((cfg, i) => { const r = data.results[i] || 1; return (<div key={i} className="w-20 h-20 bg-white border-4 rounded-2xl shadow-xl flex items-center justify-center transition-all" style={{ borderColor: theme.accent }}>{cfg.type === 'dots' ? (<div className="grid grid-cols-3 grid-rows-3 gap-1.5 w-12 h-12">{[...Array(9)].map((_, di) => <div key={di} className="rounded-full w-2.5 h-2.5 transition-all" style={{ backgroundColor: dotMap[r]?.includes(di) ? theme.accent : 'transparent' }} />)}</div>) : <span className="font-black text-2xl truncate px-1 text-slate-800">{r}</span>}</div>); })}</div><div className="flex gap-2 border-t p-2"><button onClick={handleRoll} style={{ backgroundColor: theme.accent }} className="flex-grow text-white font-black py-3 rounded-xl shadow active:scale-95 text-lg no-drag">投擲</button><button onClick={()=>setIsSet(true)} className="btn-setting-highlight p-3 rounded-xl shadow-md"><IconComp name="settings" size={20}/></button></div></div>);
+      };
+
+      const ImageTool = ({ data, onUpdate }) => {
+        const fileRef = useRef(null); const handleFile = (e) => { const file = e.target.files[0]; if(!file) return; const reader = new FileReader(); reader.onload = (ev) => onUpdate({ data: { ...data, url: ev.target.result } }); reader.readAsDataURL(file); };
+        return (<div className="flex flex-col h-full gap-2 no-drag">{!data.url ? (<div className="flex-grow flex flex-col items-center justify-center gap-4 bg-black/5 rounded-xl border-2 border-dashed border-black/10"><IconComp name="image" size={40} className="opacity-10" /><div className="flex flex-col items-center gap-2"><button onClick={() => fileRef.current.click()} className="bg-blue-600 text-white px-4 py-2 rounded-lg font-bold text-sm shadow-md">上傳圖片</button><input type="text" className="border rounded-lg px-3 py-1 text-xs text-center w-48 outline-none text-slate-800 shadow-sm" placeholder="貼上網址..." onBlur={(e) => e.target.value && onUpdate({ data: { ...data, url: e.target.value } })} /></div><input type="file" ref={fileRef} className="hidden" accept="image/*" onChange={handleFile} /></div>) : (<div className="flex-grow relative group/img overflow-hidden rounded-lg"><img src={data.url} className={`w-full h-full ${data.fit === 'cover' ? 'object-cover' : 'object-contain'}`} /><div className="absolute inset-0 bg-black/40 opacity-0 group-hover/img:opacity-100 transition-opacity flex items-center justify-center gap-2"><button onClick={() => onUpdate({ data: { ...data, fit: data.fit === 'cover' ? 'contain' : 'cover' } })} className="bg-white text-slate-800 px-3 py-1 rounded-full text-[10px] font-bold shadow-md">比例</button><button onClick={() => onUpdate({ data: { ...data, url: '' } })} className="bg-red-500 text-white px-3 py-1 rounded-full text-[10px] font-bold shadow-md">移除</button></div></div>)}</div>);
+      };
+
+      // --- 5. 結構組件 ---
+
+      const SideIcon = ({ name, label, onClick, onFav, isFav }) => (
+        <div className="side-icon-container group relative flex flex-col items-center">
+          <button onClick={() => { initAudioContext(); onClick(); }} className="w-10 h-10 rounded-xl bg-slate-700 flex items-center justify-center text-slate-300 hover:bg-blue-600 hover:text-white transition-all active:scale-90 shadow-md">
+            <IconComp name={name} size={22} />
+          </button>
+          <div onClick={onFav} className={`absolute -top-1 -right-1 p-1 rounded-full bg-slate-900 border border-slate-700 cursor-pointer transition-all ${isFav?'opacity-100':'opacity-0 group-hover:opacity-100'}`}>
+            <IconComp name="star" size={10} className={isFav?'text-yellow-400 fill-yellow-400':'text-slate-500'} />
+          </div>
+          <div className="side-tooltip">{label}</div>
+        </div>
+      );
+
+      const ToolContent = (p) => {
+        const { tool, theme } = p; const commonProps = { ...p, data: tool.data, theme };
+        switch(tool.type) {
+          case 'lottery': return <Lottery {...commonProps} />;
+          case 'timer': return <Timer {...commonProps} />;
+          case 'dice': return <DiceTool {...commonProps} />;
+          case 'pen': case 'canvas': return <CanvasTool {...commonProps} />;
+          case 'text': return <TextTool {...commonProps} />;
+          case 'countdown': { const d=new Date(p.tool.data.date); const df=isNaN(d.getTime())?'?':Math.max(0,Math.ceil((d-new Date())/86400000)); const s=Math.min(p.width/350,p.height/300); return (<div className="flex flex-col items-center justify-center h-full text-center"><input className="text-center font-bold bg-transparent outline-none border-b border-black/10 no-drag w-full" style={{ fontSize: `${20*s}px`, color: theme.text }} value={p.tool.data.title} onChange={e=>p.onUpdate({data:{...p.tool.data, title:e.target.value}})} /><div className="font-black leading-tight" style={{ fontSize: `${70*s}px`, color: theme.accent }}>{df} <span style={{ fontSize: `${20*s}px` }}>天</span></div><input type="date" className="border rounded-full px-4 py-1 mt-4 text-xs outline-none bg-black/5 no-drag" style={{ borderColor: theme.border, color: theme.text }} value={p.tool.data.date} onChange={e=>p.onUpdate({ data: { ...p.tool.data, date: e.target.value } })} /></div>); }
+          case 'calendar': return <CalendarTool {...commonProps} />;
+          case 'clock': return <div className="flex items-center justify-center h-full font-mono font-black" style={{ fontSize: `${60 * Math.min(p.width/350, p.height/300)}px`, color: theme.text }}>{new Date().toLocaleTimeString([], {hour12:false})}</div>;
+          case 'image': return <ImageTool {...commonProps} />;
+          case 'qr': return <QRTool {...commonProps} />;
+          default: return null;
+        }
+      };
+
+      const ToolContainer = ({ tool, onUpdate, onClose, ...extraProps }) => {
+        const [drag, setDrag] = useState(false); const [resize, setResize] = useState(false); const [off, setOff] = useState({ x: 0, y: 0 }); const [showThemes, setShowThemes] = useState(false);
+        const currentTheme = useMemo(() => TOOL_THEMES.find(t => t.id === (tool.theme || 'slate')) || TOOL_THEMES[0], [tool.theme]);
+        const start = (e, type) => { if (e.target.closest('.scroll-touch-area') || e.target.closest('.no-drag')) return; const cX = e.touches ? e.touches[0].clientX : e.clientX; const cY = e.touches ? e.touches[0].clientY : e.clientY; initAudioContext(); if (type === 'drag') { setDrag(true); setOff({ x: cX - tool.x, y: cY - tool.y }); } else { setResize(true); setOff({ startX: cX, startY: cY, startW: tool.w, startH: tool.h }); } };
+        useEffect(() => { const move = (e) => { if (!drag && !resize) return; const cX = e.touches ? e.touches[0].clientX : e.clientX; const cY = e.touches ? e.touches[0].clientY : e.clientY; if (drag) onUpdate({ x: cX - off.x, y: cY - off.y }); if (resize) onUpdate({ w: Math.max(200, off.startW + (cX - off.startX)), h: Math.max(150, off.startH + (cY - off.startY)) }); }; const end = () => { setDrag(false); setResize(false); }; window.addEventListener('mousemove', move); window.addEventListener('mouseup', end); window.addEventListener('touchmove', move, { passive: false }); window.addEventListener('touchend', end); return () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', end); window.removeEventListener('touchmove', move); window.removeEventListener('touchend', end); }; }, [drag, resize, off, onUpdate]);
+        return (
+          <div className="tool-container absolute rounded-2xl shadow-2xl border-2 flex flex-col overflow-hidden transition-all" style={{ left: tool.x, top: tool.y, width: tool.w, height: tool.h, zIndex: drag ? 50 : 10, borderColor: currentTheme.border, backgroundColor: currentTheme.bg }}>
+            <div className="h-11 sm:h-9 border-b flex justify-between px-3 items-center cursor-move select-none" style={{ backgroundColor: currentTheme.header }} onMouseDown={e=>start(e,'drag')} onTouchStart={e=>start(e,'drag')}><div className="flex items-center gap-2"><button onClick={() => setShowThemes(!showThemes)} className="no-drag p-1 hover:bg-black/5 rounded-full transition-colors"><IconComp name="palette" size={14} style={{ color: currentTheme.accent }} /></button><div className="flex items-center gap-1 font-bold" style={{ color: currentTheme.accent }}><IconComp name={getToolIcon(tool.type)} size={14} /><span className="text-[10px] uppercase tracking-widest">{getToolLabel(tool.type)}</span></div></div><button onClick={onClose} className="p-2 text-slate-300 hover:text-red-500 transition-colors rounded-full no-drag"><IconComp name="x" size={18}/></button></div>
+            {showThemes && (<div className="absolute top-10 left-3 z-[60] bg-white shadow-xl border rounded-lg p-2 flex flex-wrap gap-1.5 w-[200px] no-drag animate-in fade-in zoom-in duration-150">{TOOL_THEMES.map(t => (<button key={t.id} onClick={() => { onUpdate({ theme: t.id }); setShowThemes(false); }} className="w-8 h-8 rounded-full border border-slate-200" style={{ backgroundColor: t.accent }} title={t.name} />))}</div>)}
+            <div className="flex-grow p-4 overflow-hidden relative" style={{ fontFamily: 'inherit' }}><ToolContent tool={tool} onUpdate={onUpdate} width={tool.w} height={tool.h} theme={currentTheme} {...extraProps} /></div>
+            <div className="absolute bottom-0 right-0 w-8 h-8 cursor-se-resize flex items-center justify-center" onMouseDown={e=>{e.stopPropagation(); start(e,'res');}} onTouchStart={e=>{e.stopPropagation(); start(e,'res');}}><div className="w-2 h-2 rounded-full" style={{ backgroundColor: currentTheme.border }} /></div>
+          </div>
+        );
+      };
+
+      // --- 6. 核心 App ---
+      const App = () => {
+        const [isLoading, setIsLoading] = useState(true);
+        const [windows, setWindows] = useState([{ id: 'win-1', title: '主工作區', tools: [], bg: { type: 'color', value: '#f3f4f6' }, favs: [] }]);
+        const [activeId, setActiveId] = useState('win-1');
+        const [savedLists, setSavedLists] = useState([]);
+        const [editingWinId, setEditingWinId] = useState(null);
+        
+        const fileInputRef = useRef(null); const bgInputRef = useRef(null);
+        const handleUserInteracted = useCallback(() => { initAudioContext(); }, []);
+
+        useEffect(() => {
+          const localData = localStorage.getItem('whiteboard_v91_stable_final');
+          if (localData) { try { const parsed = JSON.parse(localData); if (parsed.windows) setWindows(parsed.windows); if (parsed.activeId) setActiveId(parsed.activeId); if (parsed.savedLists) setSavedLists(parsed.savedLists); } catch (e) {} }
+          setIsLoading(false);
+          window.addEventListener('click', handleUserInteracted); window.addEventListener('touchstart', handleUserInteracted);
+          return () => { window.removeEventListener('click', handleUserInteracted); window.removeEventListener('touchstart', handleUserInteracted); };
+        }, [handleUserInteracted]);
+
+        useEffect(() => { if (!isLoading) localStorage.setItem('whiteboard_v91_stable_final', JSON.stringify({ windows, activeId, savedLists })); }, [windows, activeId, savedLists, isLoading]);
+
+        const activeWin = useMemo(() => windows.find(w => w.id === activeId) || windows[0], [windows, activeId]);
+
+        const toggleFavorite = (type) => {
+           setWindows(prev => prev.map(w => w.id === activeId ? { ...w, favs: (w.favs || []).includes(type) ? w.favs.filter(f => f !== type) : [...(w.favs || []), type] } : w));
+        };
+
+        const addTool = (type) => { 
+          const today = getLocalDateStr();
+          const defData = (t) => { switch(t) { case 'lottery': return { list: '', count: 1, exclude: true, winners: [], currentPicked: null, selectedItems: [] }; case 'timer': return { type: 'digital', time: 60, status: 'idle' }; case 'dice': return { configs: [{ type: 'dots', custom: '' }], results: [1] }; case 'pen': case 'canvas': return { color: '#ef4444', mode: 'draw', customColors: COLORS_DEFAULT }; case 'text': return { content: '', fontSize: 24, color: '#000000' }; case 'countdown': return { title: '目標倒數', date: today }; case 'clock': return { type: 'digital' }; case 'calendar': return { notes: {}, selectedDate: today, viewDate: today }; case 'image': return { url: '', fit: 'contain' }; case 'qr': return { url: '' }; default: return {}; } };
+          setWindows(prev => prev.map(w => w.id === activeId ? { ...w, tools: [...w.tools, { id: Date.now(), type, x: 50, y: 50, theme: 'slate', w: (type==='calendar'||type==='dice'||type==='lottery')?550:300, h: (type==='calendar'||type==='dice'||type==='lottery')?420:300, theme: 'slate', data: defData(type) }] } : w)); 
+        };
+
+        const baseToolTypes = ['lottery', 'timer', 'calendar', 'pen', 'text', 'dice', 'image', 'qr', 'countdown', 'clock'];
+        const sortedToolTypes = useMemo(() => {
+          const currentFavs = activeWin?.favs || [];
+          return [...baseToolTypes].sort((a, b) => {
+            const aFav = currentFavs.includes(a);
+            const bFav = currentFavs.includes(b);
+            if (aFav && !bFav) return -1;
+            if (!aFav && bFav) return 1;
+            return 0;
+          });
+        }, [activeWin?.favs]);
+
+        if (isLoading) return <div id="loading-screen"><div className="spinner"></div></div>;
+
+        return (
+          <div className="flex flex-col h-screen w-full bg-slate-900 text-slate-100 overflow-hidden select-none">
+            <header className="h-12 bg-slate-800 border-b border-slate-700 flex items-center px-4 gap-4 flex-shrink-0 shadow-md">
+              <div className="flex items-center gap-1 font-bold text-blue-400 mr-2 min-w-max"><IconComp name="layers" size={24} /> <span className="hidden md:inline text-lg">互動小白板</span></div>
+              <div className="flex-grow flex gap-1 overflow-x-auto scrollbar-hide items-center">
+                {windows.map(w => (<div key={w.id} onClick={() => setActiveId(w.id)} className={`group px-3 py-1.5 rounded-t-lg cursor-pointer text-sm whitespace-nowrap flex items-center gap-2 transition-all ${activeId === w.id ? 'bg-slate-700 border-b-2 border-blue-500 text-white shadow-lg' : 'text-slate-400 hover:bg-slate-750'}`}>
+                    {editingWinId === w.id ? (<input autoFocus className="bg-blue-600/50 text-white outline-none px-1 rounded w-24 border border-blue-400" value={w.title} onChange={(e) => setWindows(prev => prev.map(win => win.id === w.id ? { ...win, title: e.target.value } : win))} onBlur={() => setEditingWinId(null)} onKeyDown={(e) => e.key === 'Enter' && setEditingWinId(null)} />) : (<span onClick={() => activeId === w.id && setEditingWinId(w.id)}>{w.title}</span>)}
+                    {windows.length > 1 && <button onClick={(e) => { e.stopPropagation(); if(confirm('確定刪除此分頁？')) setWindows(ws => ws.filter(win => win.id !== w.id)); }} className="hover:text-red-400 transition-colors"><IconComp name="x" size={12} /></button>}
+                  </div>))}
+                <button onClick={() => { const id = `win-${Date.now()}`; setWindows([...windows, { id, title: `分頁 ${windows.length + 1}`, tools: [], bg: { type: 'color', value: '#ffffff' }, favs: [] }]); setActiveId(id); }} className="p-1 text-slate-500 hover:text-white transition-colors"><IconComp name="plus" size={18}/></button>
+              </div>
+              <div className="flex items-center gap-2 px-3 h-full border-x border-slate-700">
+                 {BG_COLORS.map(c => (<button key={c} onClick={() => setWindows(prev => prev.map(w => w.id === activeId ? { ...w, bg: {type:'color', value: c} } : w))} className="w-5 h-5 rounded-full border border-slate-600 hover:scale-110 shadow-sm transition-transform" style={{backgroundColor: c}} />))}<button onClick={() => setWindows(prev => prev.map(w => w.id === activeId ? { ...w, bg: {type:'image', value: `https://picsum.photos/1920/1080?random=${Date.now()}`} } : w))} className="bg-slate-600 text-[10px] px-2 py-1 rounded-full border border-slate-500 hover:bg-blue-600 transition-colors">隨機圖</button><button onClick={() => bgInputRef.current.click()} className="bg-slate-600 text-[10px] px-2 py-1 rounded-full border border-slate-500 hover:bg-green-600 transition-colors">上傳圖</button><input type="file" ref={bgInputRef} onChange={(e)=>{ const f=e.target.files[0]; if(!f) return; const r=new FileReader(); r.onload=(ev)=>setWindows(prev=>prev.map(w=>w.id===activeId?{...w,bg:{type:'image',value:ev.target.result}}:w)); r.readAsDataURL(f); }} className="hidden" accept="image/*" /></div>
+              <div className="flex items-center gap-2 pl-2">
+                <button onClick={() => { const b = new Blob([localStorage.getItem('whiteboard_v91_stable_final')], {type:'application/json'}); const u=URL.createObjectURL(b); const l=document.createElement('a'); l.href=u; l.download='whiteboard_backup.json'; l.click(); }} className="p-2 bg-slate-700 hover:bg-slate-600 rounded text-white transition-colors" title="下載備份"><IconComp name="download" size={16} /></button>
+                <button onClick={() => fileInputRef.current.click()} className="p-2 bg-slate-700 hover:bg-slate-600 rounded text-white transition-colors" title="讀取備份"><IconComp name="upload" size={16} /></button>
+                <input type="file" ref={fileInputRef} onChange={(e) => { const f=e.target.files[0]; if(!f) return; const r=new FileReader(); r.onload=(ev)=>{ try{ const p=JSON.parse(ev.target.result); setWindows(p.windows); setActiveId(p.activeId); setSavedLists(p.savedLists||[]); }catch(err){alert('格式錯誤');}}; r.readAsText(f); }} className="hidden" accept=".json" />
+              </div>
+            </header>
+            <main className="flex-grow flex relative">
+              <aside className="w-14 bg-slate-800 border-r border-slate-700 flex flex-col items-center py-4 gap-1 flex-shrink-0 z-10 relative text-center shadow-lg custom-scrollbar scroll-touch-area overflow-x-hidden min-h-0">
+                {sortedToolTypes.map(type => (
+                  <SideIcon key={type} name={getToolIcon(type)} label={getToolLabel(type)} onClick={() => addTool(type)} onFav={() => toggleFavorite(type)} isFav={(activeWin?.favs || []).includes(type)} />
+                ))}
+                <div className="mt-auto pb-4 flex flex-col items-center gap-1 opacity-30 hover:opacity-100 transition-opacity cursor-default flex-shrink-0">
+                  <span className="text-[8px] font-bold text-blue-400">v9.1</span>
+                  <div className="flex flex-col items-center text-[7px] text-slate-400 leading-tight">
+                    <span className="whitespace-nowrap">製作: AI練習曲</span>
+                    <span className="whitespace-nowrap">歡迎分享,請勿商用</span>
+                    <span className="text-[6px] mt-1 opacity-70">Jan, 24, 2026</span>
+                  </div>
+                </div>
+              </aside>
+              <div className="flex-grow relative overflow-hidden bg-slate-200" style={{ backgroundColor: activeWin?.bg.type === 'color' ? activeWin.bg.value : 'transparent', backgroundImage: activeWin?.bg.type === 'image' ? `url(${activeWin.bg.value})` : 'none', backgroundSize: 'cover', backgroundPosition: 'center' }}>
+                {activeWin?.tools.map(tool => (<ToolContainer key={tool.id} tool={tool} onUpdate={(u) => setWindows(prev => prev.map(w => w.id === activeId ? { ...w, tools: w.tools.map(t => t.id === tool.id ? { ...t, ...u } : t) } : w))} onClose={() => setWindows(ws => ws.map(w => w.id === activeId ? { ...w, tools: w.tools.filter(t => t.id !== tool.id) } : w))} savedLists={savedLists} onSaveList={(n, c) => setSavedLists(prev => [...prev, { id: Date.now(), name: n, content: c }])} onDeleteList={(id) => setSavedLists(prev => prev.filter(l => l.id !== id))} theme={TOOL_THEMES.find(t => t.id === (tool.theme || 'slate')) || TOOL_THEMES[0]} />))}
+              </div>
+            </main>
+          </div>);
+      };
+      const rootElement = document.getElementById('root');
+      if (rootElement) { ReactDOM.createRoot(rootElement).render(<App />); }
+    </script>
+  </body>
+</html>
